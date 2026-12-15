@@ -147,13 +147,20 @@ def logout(
 
 @router.post("/auth/password-reset/request")
 def password_reset_request(req: PasswordResetRequest, db: Session = Depends(get_db)):
+    import os
+    from backend.app.core.config import get_settings
+
     raw_token = request_password_reset(db, req.email)
-    # In production, dispatch via email only; return hint only when SMTP is unconfigured in local dev
-    return {
+    settings = get_settings()
+    env_mode = (os.getenv("SURAKSHA_ENV") or settings.environment).lower()
+    expose_test_token = os.getenv("SURAKSHA_EXPOSE_DEV_RESET_TOKEN", "").lower() == "true"
+    resp = {
         "status": "accepted",
         "message": "If the email exists, a single-use reset token has been generated.",
-        "dev_reset_token": raw_token,
     }
+    if env_mode != "production" and expose_test_token and raw_token:
+        resp["dev_reset_token"] = raw_token
+    return resp
 
 
 @router.post("/auth/password-reset/confirm")

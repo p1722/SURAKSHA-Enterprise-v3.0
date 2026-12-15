@@ -3,17 +3,19 @@ import React from 'react';
 export function StatusBadge({ status }: { status: string }) {
   const s = status.toLowerCase();
   const cls =
-    s === 'healthy' || s === 'resolved' || s === 'verified' || s === 'connected' || s === 'ready'
+    s === 'healthy' || s === 'resolved' || s === 'verified' || s === 'verified_live' || s === 'connected' || s === 'ready'
       ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/30'
-      : s === 'degraded' || s === 'acknowledged' || s === 'investigating' || s === 'attention'
+      : s === 'degraded' || s === 'acknowledged' || s === 'investigating' || s === 'attention' || s === 'verified_simulated'
       ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30'
-      : s === 'down' || s === 'critical' || s === 'open' || s === 'failed'
+      : s === 'down' || s === 'critical' || s === 'open' || s === 'failed' || s === 'verification_failed' || s === 'aborted_stale_fencing_token'
       ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/30'
       : 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30';
 
+  const label = s === 'verified_simulated' ? 'verified_simulated (local)' : status;
+
   return (
     <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border uppercase tracking-wide ${cls}`}>
-      {status}
+      {label}
     </span>
   );
 }

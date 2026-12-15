@@ -274,7 +274,7 @@ def ingest_external_alert(
 
 
 @router.post("/stream/ticket", tags=["Observability"])
-def issue_sse_ticket(principal: Principal = Depends(get_current_principal)):
+def issue_sse_ticket(principal: Principal = Depends(require_permission("services:read"))):
     """Exchange an Authorization header for a 30s single-use SSE ticket (keeps JWTs out of URLs)."""
     ticket = create_sse_ticket(
         user_id=principal.user_id,

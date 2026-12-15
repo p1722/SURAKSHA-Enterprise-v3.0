@@ -189,7 +189,14 @@ def list_recovery_runs(
         .all()
     )
     svc_map = {
-        s.id: s.slug
+        s.id: s
         for s in db.query(Service).filter(Service.organization_id == principal.organization_id).all()
     }
-    return [serialize_recovery_run(r, svc_map.get(r.service_id)) for r in runs]
+    return [
+        serialize_recovery_run(
+            r,
+            svc_map[r.service_id].slug if r.service_id in svc_map else None,
+            is_simulated=svc_map[r.service_id].is_simulated if r.service_id in svc_map else True,
+        )
+        for r in runs
+    ]

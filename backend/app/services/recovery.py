@@ -175,6 +175,9 @@ async def _verify_provider_health(db: Session, target: Service) -> tuple[str, fl
         check.last_latency_ms = latency_ms
         check.last_message = msg
         check.last_checked_at = utc_now()
+        if target.is_simulated:
+            label = "verified_simulated" if status == "healthy" else "verification_failed"
+            return status, latency_ms, label, f"[SIMULATED] {msg}"
         return status, latency_ms, ("verified_live" if status == "healthy" else "verification_failed"), msg
 
     if target.provider == "local-docker":
@@ -196,8 +199,9 @@ async def _verify_provider_health(db: Session, target: Service) -> tuple[str, fl
             return "down", None, "verification_failed", f"Docker inspect failed: {exc}"
 
     # Simulated provider state read independently via simulated_provider_healthy flag
+    # Always labeled verified_simulated (never verified_live)
     if target.simulated_provider_healthy:
-        return "healthy", 48.0, "verified_simulated", "Simulated provider confirmed healthy state"
+        return "healthy", 48.0, "verified_simulated", "Simulated provider confirmed healthy state (local demo only)"
     return "down", None, "verification_failed", "Simulated provider still reports unhealthy state"
 
 
@@ -269,7 +273,7 @@ def request_recovery_run(
         .first()
     )
     if existing and idempotency_key:
-        return serialize_recovery_run(existing, target.slug, idempotent_replay=True)
+        return serialize_recovery_run(existing, target.slug, is_simulated=target.is_simulated, idempotent_replay=True)
 
     assessment = evaluate_recovery_preconditions(db, org_id, target)
     if not assessment["safe_for_execution"] and mode != "isolate":
@@ -305,7 +309,7 @@ def request_recovery_run(
         resource_id=run.id,
         details={"service": target.slug, "mode": mode, "fencing_token": fencing_token, "status": status},
     )
-    return serialize_recovery_run(run, target.slug)
+    return serialize_recovery_run(run, target.slug, is_simulated=target.is_simulated)
 
 
 def approve_recovery_run(
@@ -349,7 +353,7 @@ def approve_recovery_run(
         resource_id=run.id,
         details={"requested_by": run.requested_by, "approved_by": actor},
     )
-    return serialize_recovery_run(run, svc.slug if svc else None)
+    return serialize_recovery_run(run, svc.slug if svc else None, is_simulated=svc.is_simulated if svc else True)
 
 
 async def execute_approved_recovery_run(
@@ -369,7 +373,7 @@ async def execute_approved_recovery_run(
         raise HTTPException(status_code=404, detail="Target service not found")
 
     if run.status in ("failover_completed", "local_simulation_completed", "failback_completed", "traffic_shift_completed", "isolate_completed"):
-        return serialize_recovery_run(run, target.slug, idempotent_replay=True)
+        return serialize_recovery_run(run, target.slug, is_simulated=target.is_simulated, idempotent_replay=True)
 
     if run.status != "approved":
         raise HTTPException(status_code=409, detail=f"Recovery run must be approved before execution (current status: '{run.status}')")
@@ -490,7 +494,7 @@ async def execute_approved_recovery_run(
         resource_id=run.id,
         details={"service": target.slug, "fencing_token": run.fencing_token, "verification_status": final_verify},
     )
-    return serialize_recovery_run(run, target.slug)
+    return serialize_recovery_run(run, target.slug, is_simulated=target.is_simulated)
 
 
 def rollback_recovery_run(
@@ -586,7 +590,7 @@ def rollback_recovery_run(
         resource_id=rb_run.id,
         details={"service": target.slug, "rolled_back_from": source_run.id, "restored_status": target.status},
     )
-    return serialize_recovery_run(rb_run, target.slug)
+    return serialize_recovery_run(rb_run, target.slug, is_simulated=target.is_simulated)
 
 
 async def execute_recovery_workflow(
@@ -654,13 +658,20 @@ async def execute_recovery_workflow(
     return await execute_approved_recovery_run(db, org_id=org_id, run_id=run_dict["run_id"], actor=actor)
 
 
-def serialize_recovery_run(run: RecoveryRun, service_slug: str | None, idempotent_replay: bool = False) -> dict:
+def serialize_recovery_run(
+    run: RecoveryRun,
+    service_slug: str | None,
+    *,
+    is_simulated: bool = True,
+    idempotent_replay: bool = False,
+) -> dict:
     return {
         "id": run.id,
         "run_id": run.id,
         "idempotent_replay": idempotent_replay,
         "service_id": run.service_id,
         "service_slug": service_slug,
+        "is_simulated": is_simulated,
         "incident_id": run.incident_id,
         "mode": run.mode,
         "status": run.status,

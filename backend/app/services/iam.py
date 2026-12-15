@@ -284,6 +284,8 @@ def enable_mfa_for_user(db: Session, *, user_id: str, code: str) -> dict:
     user = db.query(User).filter(User.id == user_id).first()
     if not user or not user.mfa_secret:
         raise HTTPException(status_code=400, detail="Run MFA setup first")
+    if user.mfa_enabled:
+        raise HTTPException(status_code=400, detail="MFA is already enabled")
     if not verify_totp(user.mfa_secret, code):
         raise HTTPException(status_code=400, detail="Invalid 6-digit TOTP verification code")
     user.mfa_enabled = True
@@ -466,7 +468,12 @@ def complete_oidc_callback(db: Session, *, organization_slug: str, id_token: str
     )
 
     user = db.query(User).filter(User.email == email, User.organization_id == org.id).first()
+    if user and not user.is_active:
+        raise HTTPException(status_code=401, detail="User account is inactive")
     if not user:
+        existing_elsewhere = db.query(User).filter(User.email == email).first()
+        if existing_elsewhere:
+            raise HTTPException(status_code=409, detail="Email is already registered under another organization")
         user = User(
             organization_id=org.id,
             email=email,
@@ -568,7 +575,7 @@ def confirm_password_reset(db: Session, token: str, new_password: str) -> None:
     """Verify reset token, update Argon2id password, and revoke active sessions."""
     token_digest = hash_token(token)
     user = db.query(User).filter(User.password_reset_token_hash == token_digest).first()
-    if not user or not user.password_reset_expires_at:
+    if not user or not user.password_reset_expires_at or not user.is_active:
         raise HTTPException(status_code=400, detail="Invalid or expired password reset token")
     exp = user.password_reset_expires_at
     if exp.tzinfo is None:

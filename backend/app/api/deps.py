@@ -141,6 +141,7 @@ def get_sse_principal(
         jti = payload.get("jti", "")
         if not jti or db.query(ConsumedToken).filter(ConsumedToken.jti == jti).first():
             raise HTTPException(status_code=401, detail="SSE ticket already consumed")
+        db.query(ConsumedToken).filter(ConsumedToken.expires_at < utc_now()).delete()
         db.add(
             ConsumedToken(
                 jti=jti,

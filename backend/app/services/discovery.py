@@ -4,6 +4,7 @@ import importlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 
 from sqlalchemy.orm import Session
@@ -72,6 +73,12 @@ def inspect_cloud_adapter(provider: str) -> dict:
         "status": status,
         "message": message,
     }
+
+
+def _safe_slug(prefix: str, raw: str) -> str:
+    clean = re.sub(r"[^a-z0-9-]+", "-", raw.lower()).strip("-")
+    base = f"{prefix}-{clean}" if clean else prefix
+    return base[:60]
 
 
 def _upsert_discovered_service(
@@ -163,18 +170,26 @@ def _sync_aws_resources(db: Session, org_id: str) -> list[dict]:
 
     eks = boto3.client("eks", region_name=region)
     for cluster_name in eks.list_clusters().get("clusters", []):
+        cluster_status = "ACTIVE"
+        try:
+            desc = eks.describe_cluster(name=cluster_name).get("cluster", {})
+            cluster_status = desc.get("status", "ACTIVE")
+        except Exception:
+            pass
+        svc_status = "healthy" if cluster_status == "ACTIVE" else "degraded"
+        slug = _safe_slug("aws-eks", cluster_name)
         _upsert_discovered_service(
             db,
             org_id=org_id,
-            slug=f"aws-eks-{cluster_name.lower()}",
+            slug=slug,
             name=f"AWS EKS: {cluster_name}",
             provider="aws",
             kind="cluster",
             region=region,
-            status="healthy",
-            metadata={"cluster": cluster_name},
+            status=svc_status,
+            metadata={"cluster": cluster_name, "eks_status": cluster_status},
         )
-        discovered.append({"slug": f"aws-eks-{cluster_name.lower()}", "kind": "eks", "state": "active"})
+        discovered.append({"slug": slug, "kind": "eks", "state": cluster_status})
 
     return discovered
 
@@ -219,16 +234,21 @@ def _sync_azure_resources(db: Session, org_id: str) -> list[dict]:
     # Optional deep storage redundancy inspection (LRS vs ZRS/GRS)
     storage_skus: dict[str, str] = {}
     if importlib.util.find_spec("azure.mgmt.storage") is not None:
-        az_stor = importlib.import_module("azure.mgmt.storage")
-        sc = az_stor.StorageManagementClient(cred, sub_id)
-        for acct in sc.storage_accounts.list():
-            sku_name = getattr(getattr(acct, "sku", None), "name", "unknown")
-            storage_skus[acct.name] = str(sku_name)
+        try:
+            az_stor = importlib.import_module("azure.mgmt.storage")
+            sc = az_stor.StorageManagementClient(cred, sub_id)
+            for acct in sc.storage_accounts.list():
+                sku_name = getattr(getattr(acct, "sku", None), "name", "unknown")
+                storage_skus[acct.name] = str(sku_name)
+        except Exception:
+            pass
 
     for res in client.resources.list():
-        slug = f"az-{res.name}".lower().replace("_", "-")
+        slug = _safe_slug("az", res.name)
         res_kind = res.type.split("/")[-1].lower()
-        meta: dict = {"azure_id": res.id, "type": res.type}
+        prov_state = getattr(res, "provisioning_state", None) or "Succeeded"
+        svc_status = "healthy" if str(prov_state).lower() in ("succeeded", "running", "active") else "degraded"
+        meta: dict = {"azure_id": res.id, "type": res.type, "provisioning_state": prov_state}
         if res.name in storage_skus:
             sku = storage_skus[res.name]
             meta["storage_sku"] = sku
@@ -241,7 +261,7 @@ def _sync_azure_resources(db: Session, org_id: str) -> list[dict]:
             provider="azure",
             kind=res_kind,
             region=res.location or "azure",
-            status="healthy",
+            status=svc_status,
             metadata=meta,
         )
         discovered.append({"slug": slug, "type": res.type, **({"storage_sku": storage_skus[res.name]} if res.name in storage_skus else {})})
@@ -284,7 +304,7 @@ def discover_local_docker(db: Session, *, org_id: str, actor: str) -> dict:
 
     try:
         proc = subprocess.run(
-            ["docker", "ps", "--format", "{{json .}}"],
+            ["docker", "ps", "-a", "--format", "{{json .}}"],
             capture_output=True,
             text=True,
             timeout=4,
@@ -312,8 +332,8 @@ def discover_local_docker(db: Session, *, org_id: str, actor: str) -> dict:
             continue
         item = json.loads(line)
         cname = item.get("Names", "container").split(",")[0]
-        slug = f"docker-{cname.lower().replace('_', '-')}"[:60]
-        is_up = "Up" in item.get("Status", "")
+        slug = _safe_slug("docker", cname)
+        is_up = str(item.get("State", "")).lower() == "running" or "Up" in item.get("Status", "")
         _upsert_discovered_service(
             db,
             org_id=org_id,

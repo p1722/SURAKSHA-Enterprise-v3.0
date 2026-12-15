@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '../api/client';
-import { Panel, StatusBadge } from '../components/Badges';
+import { Panel, ProvenanceBadge, StatusBadge } from '../components/Badges';
 import { useAuth } from '../context/AuthContext';
 
 export function RecoveryPage() {
@@ -107,7 +107,7 @@ export function RecoveryPage() {
               >
                 {(servicesQ.data || []).map((s) => (
                   <option key={String(s.slug)} value={String(s.slug)}>
-                    {String(s.name)} ({String(s.status)}) {s.standby_service_id ? `-> standby: ${String(s.standby_service_id)}` : '-> no standby'}
+                    {String(s.name)} [{s.is_simulated ? 'SIMULATED' : 'LIVE'}] ({String(s.status)}) {s.standby_service_id ? `-> standby: ${String(s.standby_service_id)}` : '-> no standby'}
                   </option>
                 ))}
               </select>
@@ -139,8 +139,9 @@ export function RecoveryPage() {
 
           {assessment && (
             <div className="mt-4 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-xs space-y-2">
-              <div className="font-bold">
-                Linked Standby: {String(assessment.linked_standby_slug || 'None')} · Safe: {assessment.safe_for_execution ? 'YES' : 'NO'}
+              <div className="flex items-center gap-2 font-bold">
+                <span>Linked Standby: {String(assessment.linked_standby_slug || 'None')} · Safe: {assessment.safe_for_execution ? 'YES' : 'NO'}</span>
+                <ProvenanceBadge isSimulated={Boolean((assessment.checks as Record<string, boolean> | undefined)?.external_provider_actions_disabled ?? true)} />
               </div>
               {Boolean(assessment.recommendation) && <div>{String(assessment.recommendation)}</div>}
               {Boolean(assessment.checks) && (
@@ -186,13 +187,20 @@ export function RecoveryPage() {
           {(runsQ.data || []).map((r) => (
             <div key={String(r.id)} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div>
-                <div className="font-semibold">
-                  {String(r.service_slug)} · {String(r.mode)} <span className="font-mono text-slate-400">({String(r.fencing_token)})</span>
+                <div className="flex items-center gap-2 font-semibold">
+                  <span>{String(r.service_slug)} · {String(r.mode)}</span>
+                  <ProvenanceBadge isSimulated={Boolean(r.is_simulated)} />
+                  <span className="font-mono text-slate-400">({String(r.fencing_token)})</span>
                 </div>
                 <div className="text-slate-500 mt-0.5">
                   Requested by: {String(r.requested_by || 'N/A')} · Approved by: {String(r.approved_by || 'pending')} ·{' '}
                   {new Date(String(r.created_at)).toLocaleString()}
                 </div>
+                {Boolean(r.is_simulated) && (
+                  <div className="text-[11px] text-amber-600 dark:text-amber-300 mt-0.5">
+                    Simulated recovery verification (reads local simulated_provider_healthy flag; not live cloud failover).
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge status={String(r.verification_status)} />

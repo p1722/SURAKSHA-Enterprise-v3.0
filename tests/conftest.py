@@ -25,6 +25,7 @@ def isolated_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("SURAKSHA_API_KEY", raising=False)
     monkeypatch.setenv("SURAKSHA_ALLOW_ANONYMOUS_DEMO", "false")
     monkeypatch.setenv("SURAKSHA_ENABLE_SCHEDULER", "false")
+    monkeypatch.setenv("SURAKSHA_EXPOSE_DEV_RESET_TOKEN", "true")
     monkeypatch.setenv("JWT_SECRET_KEY", "test-only-ephemeral-secret-key-at-least-32-bytes")
 
     get_settings.cache_clear()

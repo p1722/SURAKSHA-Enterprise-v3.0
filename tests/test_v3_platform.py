@@ -723,3 +723,29 @@ def test_oidc_state_replay_email_verified_and_mfa_lockout(isolated_client, monke
     dels = isolated_client.get("/api/v1/notifications/deliveries", headers=headers).json()
     assert dels[0]["status"] == "delivered"
     assert dels[0]["attempts"] == 2
+
+    # Production mode NEVER leaks dev_reset_token in password-reset response
+    monkeypatch.setenv("SURAKSHA_ENV", "production")
+    prod_reset = isolated_client.post("/api/v1/auth/password-reset/request", json={"email": "audit@example.com"})
+    assert prod_reset.status_code == 200
+    assert "dev_reset_token" not in prod_reset.json()
+    monkeypatch.setenv("SURAKSHA_ENV", "development")
+
+    # Simulated service NEVER returns verified_live even when a MonitorCheck exists
+    isolated_client.post("/api/v1/simulations/failure", headers=headers, json={"service_id": "db", "failure_type": "unavailable"})
+    isolated_client.post(
+        "/api/v1/monitoring/checks",
+        headers=headers,
+        json={"service_id": "db", "check_type": "database", "target": "internal"},
+    )
+    isolated_client.post(
+        "/api/v1/iam/users",
+        headers=headers,
+        json={"email": "app2@example.com", "full_name": "App Two", "password": "App2!Password123", "role": "org_admin"},
+    )
+    h2 = {"Authorization": f"Bearer {isolated_client.post('/api/v1/auth/login', json={'email': 'app2@example.com', 'password': 'App2!Password123'}).json()['access_token']}"}
+    req_sim = isolated_client.post("/api/v1/recovery/requests", headers=headers, json={"service_id": "db", "mode": "failover"}).json()
+    assert isolated_client.post(f"/api/v1/recovery/runs/{req_sim['run_id']}/approve", headers=h2).status_code == 200
+    exec_sim = isolated_client.post(f"/api/v1/recovery/runs/{req_sim['run_id']}/execute", headers=headers).json()
+    assert exec_sim["is_simulated"] is True
+    assert exec_sim["verification_status"] == "verified_simulated"
