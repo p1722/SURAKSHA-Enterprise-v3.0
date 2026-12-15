@@ -1,0 +1,8 @@
+# Known Limitations — SURAKSHA Enterprise v3.0
+
+1. **Live Paid Cloud Account Execution**: AWS (`boto3` EC2/RDS MultiAZ/EKS) and Azure (`StorageManagementClient` LRS/GRS + `ResourceManagementClient`) sync logic is implemented and verified against mocked SDK test doubles (`tests/test_v3_platform.py`). Live execution against paid AWS, Azure, GCP, or Kubernetes accounts requires installing optional cloud SDK packages and providing valid cloud credentials.
+2. **External OIDC Identity Provider Testing**: SURAKSHA implements OIDC configuration (`PUT /api/v1/auth/sso/config`), authorization redirect URL generation (`/api/v1/auth/sso/authorize`), and JWKS-backed ID token verification (`/api/v1/auth/sso/callback`), but end-to-end login against a live Microsoft Entra ID or Okta tenant requires configuring an external IdP app registration.
+3. **Simulated Local Topology**: Pre-seeded demo services are clearly labeled `SIMULATED`; live endpoints and discovered containers are labeled `LIVE PROBE`.
+4. **Chaos Engineering Scope**: Chaos scenarios execute safely against local SURAKSHA state (production services return `403 Forbidden`); kernel-level network fault injection (`tc`/`netem`) is not performed.
+5. **AI & Load Benchmarks**: The anomaly calibration benchmark (`POST /api/v1/intelligence/benchmark`) evaluates a reproducible 50-sample synthetic trace suite, and the concurrency load test measures single-node local throughput (`516.73 req/s` on `/api/v1/health`). Real workload calibration should be performed against production telemetry.
+6. **Compliance Claims**: Technical controls support auditability, but do not constitute ISO 27001, SOC 2, or RBI certification without an independent third-party assessment.

@@ -1,0 +1,14 @@
+# Implementation Status — SURAKSHA Enterprise v3.0
+
+| Module | Status | Implementation Summary | Notes / External Dependencies |
+|---|---|---|---|
+| **Backend Core & Config** | Completed | FastAPI app factory, Pydantic Settings, structured JSON logging, request IDs, rate limiter (Redis + in-memory), HSTS & production `JWT_SECRET_KEY` guardrail | TLS reverse proxy templates in `deploy/Caddyfile` & `deploy/nginx.conf` |
+| **Database & Migrations** | Completed | SQLAlchemy 2.0 ORM (20 normalized tables), 2 Alembic revisions (`786f9fd505fa`, `86fb464de2c2`), SQLite WAL + PostgreSQL `psycopg` | HA stack in `docker-compose.prod.yml` |
+| **IAM, TOTP MFA & OIDC SSO** | Completed | Argon2id hashing, rotating JWTs + reuse revocation, 5-attempt lockout, password reset, `srk_...` API keys, 7 RBAC roles, **RFC 6238 TOTP MFA (2-step challenge + IAM UI)**, **OIDC SSO config + JWKS ID-token verification** | Live OIDC login requires external Entra ID / Okta / Google tenant config |
+| **Infrastructure Discovery** | Completed (Local & Adapter Sync) | Real local Docker discovery + read-only AWS (`boto3` EC2, RDS MultiAZ, EKS), Azure (`StorageManagementClient` LRS/GRS check + `ResourceManagementClient`), GCP, and Kubernetes sync | Live cloud execution requires real cloud SDK packages + credentials in environment |
+| **Real-Time Monitoring** | Completed | Active HTTP, TCP, DNS, and DB probes, automatic background scheduler, metric history, incident correlation, webhook ingestion (`/ingest/alert`), 1-click onboarding, Prometheus `/metrics`, SSE `/stream/events` | Grafana dashboard JSON provisioning optional |
+| **Dependency Intelligence** | Completed | NetworkX `DiGraph`, cycle detection/rejection, topological layers, SPOFs, shared dependencies, cascading blast radius | Evaluates registered/discovered dependency edges |
+| **Explainable Risk & AI Calibration** | Completed | Weighted deterministic risk formula + `IsolationForest` / Z-score anomaly engine + **per-org calibration tuning & 50-sample labeled benchmark (`Precision`, `Recall`, `F1`, `FPR`)** | Benchmark measures synthetic fault traces; tune further on live workload logs |
+| **Incident Command, Recovery & Chaos** | Completed | SEV-1..4 lifecycle, RCA/timeline, fenced & idempotent recovery workflows with verification & rollback, production-locked local chaos drills, SHA-256 backup restore drills, ledger reconciliation | External cloud failover requires live cloud adapter testing |
+| **Analytics, Exports & Notifications** | Completed | Availability, MTTD, MTTR, RTO, RPO, CSV & PDF exports (`fpdf2`), Webhook/Slack/Teams/SMTP dispatch | Notification delivery requires real webhook/SMTP env vars |
+| **Enterprise React Frontend & Tests** | Completed | React 18, TypeScript, Vite, Tailwind CSS, React Flow, Recharts, TanStack Query, MFA/SSO/Benchmark UI, **Vitest + React Testing Library suite** | Full Playwright browser E2E optional |

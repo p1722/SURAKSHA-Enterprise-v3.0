@@ -1,0 +1,12 @@
+[project]
+name = "suraksha-enterprise"
+version = "3.0.0"
+description = "Vendor-independent digital infrastructure resilience, dependency intelligence, incident command, and safe recovery platform."
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore::DeprecationWarning:starlette.testclient",
+]
