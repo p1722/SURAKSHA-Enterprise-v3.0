@@ -145,7 +145,13 @@ def serialize_incident(db: Session, inc: Incident) -> dict:
         .order_by(IncidentEvent.created_at.asc())
         .all()
     )
-    svc = db.query(Service).filter(Service.id == inc.service_id).first() if inc.service_id else None
+    svc = (
+        db.query(Service)
+        .filter(Service.id == inc.service_id, Service.organization_id == inc.organization_id)
+        .first()
+        if inc.service_id
+        else None
+    )
     return {
         "id": inc.id,
         "organization_id": inc.organization_id,

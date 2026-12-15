@@ -192,6 +192,38 @@ def create_mfa_challenge_token(*, user_id: str, org_id: str, email: str) -> str:
     return jwt.encode(payload, settings.resolved_jwt_secret, algorithm=settings.jwt_algorithm)
 
 
+def create_sse_ticket(*, user_id: str | None, org_id: str, role: str, email: str) -> str:
+    """Issue a short-lived (30 second) single-use SSE connection ticket to avoid JWTs in URLs."""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": user_id or email,
+        "org_id": org_id,
+        "role": role,
+        "email": email,
+        "type": "sse_ticket",
+        "jti": str(uuid.uuid4()),
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(seconds=30)).timestamp()),
+    }
+    return jwt.encode(payload, settings.resolved_jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def create_oidc_state_token(*, org_slug: str, nonce: str) -> str:
+    """Issue a signed 10-minute OIDC state token binding org_slug and nonce."""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    payload = {
+        "org_slug": org_slug,
+        "nonce": nonce,
+        "type": "oidc_state",
+        "jti": str(uuid.uuid4()),
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=10)).timestamp()),
+    }
+    return jwt.encode(payload, settings.resolved_jwt_secret, algorithm=settings.jwt_algorithm)
+
+
 def decode_token(token: str, expected_type: str = "access") -> dict:
     """Decode and validate a JWT token, enforcing token type."""
     settings = get_settings()

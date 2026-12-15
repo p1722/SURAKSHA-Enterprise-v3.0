@@ -54,6 +54,7 @@ class SsoConfigUpdateRequest(BaseModel):
 class SsoCallbackRequest(BaseModel):
     organization_slug: str = Field(min_length=2, max_length=80)
     id_token: str = Field(min_length=20)
+    state: str = Field(min_length=10)
 
 
 class RefreshRequest(BaseModel):
@@ -118,7 +119,14 @@ class ServiceCreateRequest(BaseModel):
     criticality: Literal["critical", "high", "medium", "low"] = "medium"
     endpoint: str | None = Field(default=None, max_length=255)
     depends_on: list[str] = Field(default_factory=list)
+    standby_service_id: str | None = Field(default=None, max_length=64)
     is_simulated: bool = True
+
+
+class ServiceUpdateRequest(BaseModel):
+    standby_service_id: str | None = Field(default=None, max_length=64)
+    simulated_provider_healthy: bool | None = None
+    replication_lag_sec: float | None = Field(default=None, ge=0.0, le=86400.0)
 
 
 class DiscoveryRunRequest(BaseModel):
@@ -165,6 +173,7 @@ class RecoveryRequest(BaseModel):
     service_id: str
     mode: Literal[
         "assess",
+        "request",
         "execute_local_simulation",
         "failover",
         "failback",
@@ -174,7 +183,20 @@ class RecoveryRequest(BaseModel):
     ] = "assess"
     incident_id: str | None = None
     approval: bool = False
+    approved_run_id: str | None = None
     idempotency_key: str | None = Field(default=None, max_length=64)
+
+
+class RecoveryRunCreateRequest(BaseModel):
+    service_id: str
+    mode: Literal["failover", "failback", "traffic_shift", "isolate", "execute_local_simulation"] = "failover"
+    incident_id: str | None = None
+    idempotency_key: str | None = Field(default=None, max_length=64)
+
+
+class RecoveryRollbackRequest(BaseModel):
+    run_id: str | None = None
+    reason: str = Field(default="Operator rollback requested", max_length=300)
 
 
 class PolicyUpdateRequest(BaseModel):

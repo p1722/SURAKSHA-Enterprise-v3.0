@@ -1,40 +1,37 @@
 # SURAKSHA Enterprise v3.0
 
-**Global Digital Infrastructure Resilience Platform** — Vendor-independent service resilience, NetworkX dependency intelligence, active monitoring, explainable risk scoring, incident command, controlled chaos engineering, and approval-gated recovery orchestration.
+**Vendor-Independent Digital Infrastructure Resilience Control Plane**
 
-> **Safety & Simulation Boundary**: Local demonstration topologies (`simulated-local`, `simulated-external`, `simulated-standby`) are explicitly labeled **SIMULATED** in the UI and API. Read-only cloud adapters (AWS, Azure, GCP, Kubernetes) require explicit credentials and never fabricate undiscovered cloud resources.
+SURAKSHA focuses on three core operational workflows:
+1. **Dependency Intelligence & Blast Radius**: Model services and dependencies in a NetworkX DAG, detect Single Points of Failure (SPOFs), reject circular dependencies, and preview cascading blast radius before outages occur.
+2. **Recovery Readiness Assessment**: Evaluate linked standby health, strict per-service backup freshness, replication lag limits, and identity dependencies into one unified readiness score.
+3. **Safe, Two-Person Approval-Based Recovery**: Enforce requester-vs-approver separation of duties, monotonic fencing tokens, live/provider post-recovery health verification, and state-snapshot rollback.
 
----
-
-## Key Capabilities
-
-- **Multi-Tenant IAM & RBAC**: Argon2id password hashing, JWT access + refresh-token rotation with reuse revocation, account lockout throttling, password reset workflow, scoped API keys (`srk_...`), 7 RBAC roles, and strict `organization_id` tenant isolation.
-- **Infrastructure Discovery Engine**: Real local Docker daemon container discovery + read-only AWS, Azure, GCP, and Kubernetes adapter diagnostics.
-- **Real-Time Monitoring & Observability**: Active HTTP, TCP, DNS, and database probes, latency/error-rate time series, alert suppression, Prometheus `/api/v1/metrics`, Server-Sent Events (`/api/v1/stream/events`), and structured JSON logging.
-- **NetworkX Dependency Intelligence**: Directed dependency graph, cycle rejection, topological depth, Single Points of Failure (SPOFs), shared dependencies, and cascading blast-radius analysis.
-- **Explainable Risk Engine**: Weighted, documented formula evaluating availability, latency, error rate, blast radius, replication lag, backup freshness, and geographic concentration.
-- **Incident Command Lifecycle**: SEV-1..SEV-4 severity, ownership, acknowledgement, root-cause analysis, timeline events, CSV/PDF reports, and severity-filtered notifications (Webhook, Slack, Teams, Email).
-- **Recovery Intelligence & Orchestration**: Precondition evaluation, split-brain fencing tokens, idempotency keys, policy-gated human approval, post-recovery health verification, and rollback.
-- **Chaos Engineering & Data Integrity**: Safe local chaos scenarios with production lockout guardrails, SHA-256 backup verification, restore drills, and idempotent transaction reconciliation.
-- **AI Predictive Intelligence**: `IsolationForest` + Z-score anomaly detection and root-cause correlation with explicit confidence and limitations.
-- **Enterprise React UI**: React 18, TypeScript, Vite, Tailwind CSS, React Flow interactive topology, Recharts analytics, TanStack Query, and light/dark themes.
+> **Honest Scope Statement**: Live HTTP/TCP/DNS/Database probes, local Docker container inspection, IAM/TOTP MFA, NetworkX dependency analysis, and SQLite/PostgreSQL persistence run directly on real local inputs. Chaos drills and local recovery simulations affect demonstration state unless connected to verified external services. Cloud adapters (AWS, Azure, GCP, Kubernetes) require real cloud account testing before claiming live cloud operation. See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
 
 ---
 
 ## Quick Start on macOS (Apple Silicon)
 
 ```bash
+cp .env.example .env
+# Optional for dev (auto-creates shared data/.dev_jwt_secret); mandatory in production:
+# export JWT_SECRET_KEY="$(openssl rand -hex 32)"
 chmod +x run_mac.sh
 ./run_mac.sh
 ```
 
-Then open **http://127.0.0.1:8000** and click **Create Organization** to register your workspace admin account and explore the platform.
+Open **http://127.0.0.1:8000** (API docs: **http://127.0.0.1:8000/docs**).
 
-## Quick Start with Docker Compose (PostgreSQL + Redis + App)
+## Quick Start with Docker Compose (PostgreSQL 16 + Redis 7)
 
 ```bash
+export JWT_SECRET_KEY="$(openssl rand -hex 32)"
+export POSTGRES_PASSWORD="change_me_strong_password"
 docker compose up --build
 ```
+
+> **Multi-Worker & Production JWT Requirement**: In `SURAKSHA_ENV=production`, `JWT_SECRET_KEY` (>= 32 characters) is **mandatory** and must be identical across all worker processes; startup refuses if omitted. In local development, SURAKSHA persists a shared random dev key in `data/.dev_jwt_secret` so multi-worker dev servers do not emit conflicting `401` errors.
 
 ## Documentation Index
 

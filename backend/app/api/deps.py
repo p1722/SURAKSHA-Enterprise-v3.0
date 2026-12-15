@@ -1,6 +1,7 @@
-"""Authentication, tenant isolation, and RBAC permission dependencies."""
+"""Authentication, tenant isolation, SSE ticket verification, and RBAC permission dependencies."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import os
 
 from fastapi import Depends, Header, HTTPException, Query
@@ -9,7 +10,7 @@ from sqlalchemy.orm import Session
 from backend.app.core.config import get_settings
 from backend.app.core.security import decode_token, has_permission, hash_token, verify_constant_time
 from backend.app.db.base import get_db, utc_now
-from backend.app.db.models import ApiKey, Organization, User
+from backend.app.db.models import ApiKey, ConsumedToken, Organization, User
 from backend.app.services.seed import seed_organization_baseline
 
 
@@ -34,19 +35,16 @@ def _ensure_default_demo_org(db: Session) -> Organization:
     return org
 
 
-def get_current_principal(
-    authorization: str | None = Header(default=None),
-    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
-    token: str | None = Query(default=None),
-    db: Session = Depends(get_db),
+def _authenticate_credentials(
+    *,
+    authorization: str | None,
+    x_api_key: str | None,
+    db: Session,
 ) -> Principal:
-    """Authenticate caller via JWT Bearer token, organization API key, or explicit demo mode."""
     settings = get_settings()
     bearer = (authorization or "").removeprefix("Bearer ").strip() if authorization else ""
-    raw_token = bearer or (token or "").strip()
 
-    # 1. Organization-scoped API Key (X-API-Key or Bearer srk_...)
-    candidate_key = (x_api_key or "").strip() or (raw_token if raw_token.startswith("srk_") else "")
+    candidate_key = (x_api_key or "").strip() or (bearer if bearer.startswith("srk_") else "")
     if candidate_key:
         key_rec = (
             db.query(ApiKey)
@@ -74,14 +72,12 @@ def get_current_principal(
             )
         raise HTTPException(status_code=401, detail="Invalid API key")
 
-    # 2. Signed JWT Bearer Token
-    if raw_token:
+    if bearer:
         try:
-            payload = decode_token(raw_token, expected_type="access")
+            payload = decode_token(bearer, expected_type="access")
         except Exception as exc:
-            # Support legacy SURAKSHA_API_KEY passed as Bearer token
             legacy_key = os.getenv("SURAKSHA_API_KEY") or settings.legacy_api_key
-            if legacy_key and verify_constant_time(raw_token, legacy_key):
+            if legacy_key and verify_constant_time(bearer, legacy_key):
                 org = _ensure_default_demo_org(db)
                 return Principal(
                     user_id=None,
@@ -107,7 +103,6 @@ def get_current_principal(
             auth_method="jwt",
         )
 
-    # 3. Explicit anonymous local demo opt-in (disabled by default)
     allow_demo = os.getenv("SURAKSHA_ALLOW_ANONYMOUS_DEMO", "").lower() == "true" or settings.allow_anonymous_demo
     if allow_demo and not (os.getenv("SURAKSHA_API_KEY") or settings.legacy_api_key):
         org = _ensure_default_demo_org(db)
@@ -120,6 +115,48 @@ def get_current_principal(
         )
 
     raise HTTPException(status_code=401, detail="Authentication required (Bearer JWT or X-API-Key)")
+
+
+def get_current_principal(
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    db: Session = Depends(get_db),
+) -> Principal:
+    """Authenticate caller strictly via Authorization header or X-API-Key (never URL query tokens)."""
+    return _authenticate_credentials(authorization=authorization, x_api_key=x_api_key, db=db)
+
+
+def get_sse_principal(
+    ticket: str | None = Query(default=None),
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    db: Session = Depends(get_db),
+) -> Principal:
+    """Authenticate SSE stream via header credentials or a 30s single-use SSE ticket."""
+    if ticket:
+        try:
+            payload = decode_token(ticket.strip(), expected_type="sse_ticket")
+        except Exception as exc:
+            raise HTTPException(status_code=401, detail="Invalid or expired SSE ticket") from exc
+        jti = payload.get("jti", "")
+        if not jti or db.query(ConsumedToken).filter(ConsumedToken.jti == jti).first():
+            raise HTTPException(status_code=401, detail="SSE ticket already consumed")
+        db.add(
+            ConsumedToken(
+                jti=jti,
+                token_type="sse_ticket",
+                expires_at=datetime.fromtimestamp(payload["exp"], tz=timezone.utc),
+            )
+        )
+        db.commit()
+        return Principal(
+            user_id=None if payload["sub"] == payload["email"] else payload["sub"],
+            organization_id=payload["org_id"],
+            email=payload["email"],
+            role=payload["role"],
+            auth_method="sse_ticket",
+        )
+    return _authenticate_credentials(authorization=authorization, x_api_key=x_api_key, db=db)
 
 
 def require_permission(permission: str):

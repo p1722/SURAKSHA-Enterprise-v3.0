@@ -9,7 +9,23 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parents[3]
 DEFAULT_SQLITE_PATH = BASE_DIR / "data" / "suraksha_v3.db"
-_EPHEMERAL_DEV_JWT_SECRET = secrets.token_urlsafe(48)
+DEV_JWT_SECRET_FILE = BASE_DIR / "data" / ".dev_jwt_secret"
+
+
+def _get_or_create_dev_jwt_secret() -> str:
+    """Persist a random dev-only JWT secret under data/ so multi-worker dev shares one key."""
+    DEV_JWT_SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if DEV_JWT_SECRET_FILE.exists():
+        val = DEV_JWT_SECRET_FILE.read_text(encoding="utf-8").strip()
+        if len(val) >= 32:
+            return val
+    val = secrets.token_urlsafe(48)
+    DEV_JWT_SECRET_FILE.write_text(val, encoding="utf-8")
+    try:
+        os.chmod(DEV_JWT_SECRET_FILE, 0o600)
+    except OSError:
+        pass
+    return val
 
 
 class Settings(BaseSettings):
@@ -67,8 +83,13 @@ class Settings(BaseSettings):
 
     @property
     def resolved_jwt_secret(self) -> str:
-        """Return configured JWT secret or an ephemeral per-process development key."""
-        return os.getenv("JWT_SECRET_KEY") or self.jwt_secret_key or _EPHEMERAL_DEV_JWT_SECRET
+        """Return configured JWT secret or shared local dev secret (production requires env var)."""
+        configured = os.getenv("JWT_SECRET_KEY") or self.jwt_secret_key
+        if configured:
+            return configured
+        if (os.getenv("SURAKSHA_ENV") or self.environment).lower() == "production":
+            raise RuntimeError("Production configuration error: JWT_SECRET_KEY must be set.")
+        return _get_or_create_dev_jwt_secret()
 
     @property
     def cors_origins(self) -> list[str]:

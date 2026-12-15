@@ -177,16 +177,20 @@ async def run_monitor_check(db: Session, check: MonitorCheck, actor: str = "moni
     }
 
 
-def render_prometheus_metrics(db: Session) -> tuple[bytes, str]:
-    """Update service status gauges from database and render Prometheus exposition format."""
-    rows = db.query(Service.status).all()
+def render_prometheus_metrics(db: Session, org_id: str | None = None) -> tuple[bytes, str]:
+    """Update service status gauges scoped to an organization and render Prometheus format."""
+    svc_q = db.query(Service.status)
+    inc_q = db.query(Incident).filter(Incident.status.in_(["open", "acknowledged", "investigating"]))
+    if org_id:
+        svc_q = svc_q.filter(Service.organization_id == org_id)
+        inc_q = inc_q.filter(Incident.organization_id == org_id)
+    rows = svc_q.all()
     counts = {"healthy": 0, "degraded": 0, "down": 0, "standby": 0}
     for (st,) in rows:
         counts[st] = counts.get(st, 0) + 1
     for st, val in counts.items():
         SERVICE_STATUS_GAUGE.labels(status=st).set(val)
-    open_inc = db.query(Incident).filter(Incident.status.in_(["open", "acknowledged", "investigating"])).count()
-    OPEN_INCIDENTS_GAUGE.set(open_inc)
+    OPEN_INCIDENTS_GAUGE.set(inc_q.count())
     return generate_latest(), CONTENT_TYPE_LATEST
 
 

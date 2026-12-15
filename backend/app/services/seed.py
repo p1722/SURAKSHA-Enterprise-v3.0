@@ -243,6 +243,10 @@ def seed_organization_baseline(db: Session, org_id: str, include_demo_services: 
                 )
             )
 
+    # Explicitly link Standby Recovery Cluster to Primary PostgreSQL Cluster (not org-wide fallback)
+    slug_map["db"].standby_service_id = slug_map["standby"].id
+    db.flush()
+
     db.add(
         MonitorCheck(
             organization_id=org_id,

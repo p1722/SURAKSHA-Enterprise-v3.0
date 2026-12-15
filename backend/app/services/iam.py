@@ -13,6 +13,7 @@ from backend.app.core.security import (
     ROLES,
     create_access_token,
     create_mfa_challenge_token,
+    create_oidc_state_token,
     create_refresh_token,
     decode_token,
     generate_api_key,
@@ -22,7 +23,7 @@ from backend.app.core.security import (
 )
 from backend.app.core.totp import build_otpauth_uri, generate_totp_secret, verify_totp
 from backend.app.db.base import utc_now
-from backend.app.db.models import ApiKey, Organization, RefreshToken, SsoConfiguration, User
+from backend.app.db.models import ApiKey, ConsumedToken, Organization, RefreshToken, SsoConfiguration, User
 from backend.app.services.audit import write_audit
 from backend.app.services.seed import seed_organization_baseline
 
@@ -161,6 +162,20 @@ def login_user(db: Session, *, email: str, password: str, totp_code: str | None 
                 "email": user.email,
             }
         if not verify_totp(user.mfa_secret, totp_code):
+            user.failed_attempts += 1
+            if user.failed_attempts >= settings.lockout_threshold:
+                user.locked_until = now + timedelta(minutes=settings.lockout_minutes)
+            write_audit(
+                db,
+                organization_id=user.organization_id,
+                actor=user.email,
+                action="iam.mfa_failed",
+                resource_type="user",
+                resource_id=user.id,
+                details={"failed_attempts": user.failed_attempts},
+                emit_event=False,
+            )
+            db.commit()
             raise HTTPException(status_code=401, detail="Invalid MFA authenticator code")
 
     user.failed_attempts = 0
@@ -188,21 +203,45 @@ def login_user(db: Session, *, email: str, password: str, totp_code: str | None 
 
 
 def verify_mfa_challenge(db: Session, *, challenge_token: str, code: str) -> dict:
-    """Complete a two-step MFA login using a valid TOTP code."""
+    """Complete a single-use two-step MFA login using a valid TOTP code."""
+    settings = get_settings()
     try:
         payload = decode_token(challenge_token, expected_type="mfa_challenge")
     except Exception as exc:
         raise HTTPException(status_code=401, detail="Invalid or expired MFA challenge token") from exc
 
+    jti = payload.get("jti", "")
+    if not jti or db.query(ConsumedToken).filter(ConsumedToken.jti == jti).first():
+        raise HTTPException(status_code=401, detail="MFA challenge token already used or invalid")
+
     user = db.query(User).filter(User.id == payload["sub"], User.is_active.is_(True)).first()
     if not user or not user.mfa_enabled or not user.mfa_secret:
         raise HTTPException(status_code=401, detail="MFA is not enabled for this user")
+
+    now = utc_now()
+    locked_until = user.locked_until
+    if locked_until and locked_until.tzinfo is None:
+        locked_until = locked_until.replace(tzinfo=timezone.utc)
+    if locked_until and locked_until > now:
+        raise HTTPException(status_code=423, detail=f"Account locked until {locked_until.isoformat()}")
+
     if not verify_totp(user.mfa_secret, code):
+        user.failed_attempts += 1
+        if user.failed_attempts >= settings.lockout_threshold:
+            user.locked_until = now + timedelta(minutes=settings.lockout_minutes)
+        db.commit()
         raise HTTPException(status_code=401, detail="Invalid MFA authenticator code")
 
+    db.add(
+        ConsumedToken(
+            jti=jti,
+            token_type="mfa_challenge",
+            expires_at=datetime.fromtimestamp(payload["exp"], tz=timezone.utc),
+        )
+    )
     user.failed_attempts = 0
     user.locked_until = None
-    user.last_login_at = utc_now()
+    user.last_login_at = now
     db.flush()
     org = db.query(Organization).filter(Organization.id == user.organization_id).first()
     tokens = _issue_session_tokens(db, user)
@@ -223,10 +262,12 @@ def verify_mfa_challenge(db: Session, *, challenge_token: str, code: str) -> dic
 
 
 def setup_mfa_for_user(db: Session, *, user_id: str) -> dict:
-    """Provision a new TOTP secret and otpauth URI without activating MFA until confirmed."""
+    """Provision a new TOTP secret and otpauth URI (refuses if MFA is already active)."""
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if user.mfa_enabled:
+        raise HTTPException(status_code=400, detail="Disable active MFA before provisioning a new authenticator secret")
     secret = generate_totp_secret()
     user.mfa_secret = secret
     user.mfa_enabled = False
@@ -347,7 +388,7 @@ def serialize_sso_config(cfg: SsoConfiguration) -> dict:
 
 
 def build_oidc_authorize_url(db: Session, *, org_slug: str, redirect_uri: str) -> dict:
-    """Generate an OIDC authorization redirect URL with CSRF state and nonce."""
+    """Generate an OIDC authorization redirect URL with signed anti-CSRF state and nonce."""
     from urllib.parse import urlencode
 
     org = db.query(Organization).filter(Organization.slug == org_slug.strip()).first()
@@ -356,8 +397,8 @@ def build_oidc_authorize_url(db: Session, *, org_slug: str, redirect_uri: str) -
     cfg = db.query(SsoConfiguration).filter(SsoConfiguration.organization_id == org.id, SsoConfiguration.enabled.is_(True)).first()
     if not cfg:
         raise HTTPException(status_code=400, detail="Enterprise SSO is not configured/enabled for this organization")
-    state = secrets.token_urlsafe(24)
     nonce = secrets.token_urlsafe(16)
+    state = create_oidc_state_token(org_slug=org.slug, nonce=nonce)
     params = urlencode(
         {
             "client_id": cfg.client_id,
@@ -371,9 +412,21 @@ def build_oidc_authorize_url(db: Session, *, org_slug: str, redirect_uri: str) -
     return {"authorization_url": f"{cfg.authorization_endpoint}?{params}", "state": state, "provider": cfg.provider_name}
 
 
-def complete_oidc_callback(db: Session, *, organization_slug: str, id_token: str) -> dict:
-    """Verify an OIDC ID token against the configured JWKS endpoint and issue SURAKSHA session tokens."""
+def complete_oidc_callback(db: Session, *, organization_slug: str, id_token: str, state: str) -> dict:
+    """Verify signed OIDC state, anti-replay jti, JWKS ID token, and email_verified claim."""
     import jwt as pyjwt
+
+    try:
+        state_payload = decode_token(state, expected_type="oidc_state")
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Invalid or expired OIDC state parameter") from exc
+
+    if state_payload.get("org_slug") != organization_slug.strip():
+        raise HTTPException(status_code=400, detail="OIDC state organization mismatch")
+
+    state_jti = state_payload.get("jti", "")
+    if not state_jti or db.query(ConsumedToken).filter(ConsumedToken.jti == state_jti).first():
+        raise HTTPException(status_code=401, detail="OIDC state already consumed (replay detected)")
 
     org = db.query(Organization).filter(Organization.slug == organization_slug.strip()).first()
     if not org:
@@ -395,9 +448,22 @@ def complete_oidc_callback(db: Session, *, organization_slug: str, id_token: str
     except Exception as exc:
         raise HTTPException(status_code=401, detail=f"OIDC ID token verification failed: {exc}") from exc
 
+    if claims.get("nonce") != state_payload.get("nonce"):
+        raise HTTPException(status_code=401, detail="OIDC ID token nonce mismatch")
+    if claims.get("email_verified") is not True:
+        raise HTTPException(status_code=403, detail="OIDC token email_verified must be true")
+
     email = str(claims.get("email", "")).strip().lower()
     if not email:
         raise HTTPException(status_code=400, detail="OIDC token missing required 'email' claim")
+
+    db.add(
+        ConsumedToken(
+            jti=state_jti,
+            token_type="oidc_state",
+            expires_at=datetime.fromtimestamp(state_payload["exp"], tz=timezone.utc),
+        )
+    )
 
     user = db.query(User).filter(User.email == email, User.organization_id == org.id).first()
     if not user:

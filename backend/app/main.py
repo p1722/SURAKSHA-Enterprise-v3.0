@@ -11,8 +11,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.app.api.v1.routes_chaos import router as chaos_router
+from backend.app.api.v1.routes_health import router as health_router
 from backend.app.api.v1.routes_iam import router as iam_router
-from backend.app.api.v1.routes_resilience import router as resilience_router
+from backend.app.api.v1.routes_incidents import router as incidents_router
+from backend.app.api.v1.routes_intelligence import router as intelligence_router
+from backend.app.api.v1.routes_inventory import router as inventory_router
+from backend.app.api.v1.routes_monitoring import router as monitoring_router
+from backend.app.api.v1.routes_recovery import router as recovery_router
+from backend.app.api.v1.routes_topology import router as topology_router
 from backend.app.core.config import BASE_DIR, get_settings
 from backend.app.core.logging import logger, request_id_ctx
 from backend.app.core.security import rate_limiter
@@ -129,8 +136,18 @@ def create_app() -> FastAPI:
             content={"detail": "Internal server error", "request_id": request_id_ctx.get()},
         )
 
-    application.include_router(iam_router, prefix="/api/v1")
-    application.include_router(resilience_router, prefix="/api/v1")
+    for r in (
+        iam_router,
+        health_router,
+        inventory_router,
+        topology_router,
+        monitoring_router,
+        incidents_router,
+        recovery_router,
+        chaos_router,
+        intelligence_router,
+    ):
+        application.include_router(r, prefix="/api/v1")
 
     dist_dir = BASE_DIR / "frontend" / "dist"
     assets_dir = dist_dir / "assets"

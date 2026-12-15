@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
-import { getStoredTokens } from '../api/client';
+import { apiFetch } from '../api/client';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Overview', icon: LayoutDashboard },
@@ -41,16 +41,29 @@ export function Layout() {
   const [sseConnected, setSseConnected] = useState(false);
 
   useEffect(() => {
-    const { accessToken } = getStoredTokens();
-    const url = accessToken ? `/api/v1/stream/events?token=${encodeURIComponent(accessToken)}` : '/api/v1/stream/events';
-    const es = new EventSource(url);
-    es.onopen = () => setSseConnected(true);
-    es.onmessage = () => {
-      setSseConnected(true);
-      queryClient.invalidateQueries();
+    let es: EventSource | null = null;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const { ticket } = await apiFetch<{ ticket: string }>('/stream/ticket', { method: 'POST' });
+        if (cancelled) return;
+        es = new EventSource(`/api/v1/stream/events?ticket=${encodeURIComponent(ticket)}`);
+        es.onopen = () => setSseConnected(true);
+        es.onmessage = () => {
+          setSseConnected(true);
+          queryClient.invalidateQueries();
+        };
+        es.onerror = () => setSseConnected(false);
+      } catch {
+        setSseConnected(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      es?.close();
     };
-    es.onerror = () => setSseConnected(false);
-    return () => es.close();
   }, [queryClient]);
 
   return (

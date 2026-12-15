@@ -9,7 +9,7 @@ export function InventoryPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [form, setForm] = useState({ id: '', name: '', provider: 'simulated-local', kind: 'service', environment: 'staging', criticality: 'medium', depends_on: '' });
+  const [form, setForm] = useState({ id: '', name: '', provider: 'simulated-local', kind: 'service', environment: 'staging', criticality: 'medium', depends_on: '', standby_service_id: '' });
   const [connectForm, setConnectForm] = useState({
     id: '',
     name: '',
@@ -43,12 +43,13 @@ export function InventoryPage() {
         body: JSON.stringify({
           ...form,
           depends_on: form.depends_on ? form.depends_on.split(',').map((s) => s.trim()).filter(Boolean) : [],
+          standby_service_id: form.standby_service_id.trim() || null,
           is_simulated: form.provider.startsWith('simulated'),
         }),
       }),
     onSuccess: () => {
       setMsg('Service registered.');
-      setForm({ id: '', name: '', provider: 'simulated-local', kind: 'service', environment: 'staging', criticality: 'medium', depends_on: '' });
+      setForm({ id: '', name: '', provider: 'simulated-local', kind: 'service', environment: 'staging', criticality: 'medium', depends_on: '', standby_service_id: '' });
       queryClient.invalidateQueries({ queryKey: ['services'] });
       queryClient.invalidateQueries({ queryKey: ['dependencies'] });
     },
@@ -159,6 +160,7 @@ export function InventoryPage() {
                     <div className="text-xs text-slate-500 mt-0.5">
                       {String(svc.provider)} · {String(svc.kind)} · {String(svc.environment)} · {String(svc.criticality)} · deps:{' '}
                       {(svc.depends_on as string[]).join(', ') || 'none'}
+                      {Boolean(svc.standby_service_id) ? ` · standby: ${String(svc.standby_service_id)}` : ''}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -286,6 +288,12 @@ export function InventoryPage() {
                 placeholder="Depends on (comma-separated slugs, e.g. db,api)"
                 value={form.depends_on}
                 onChange={(e) => setForm({ ...form, depends_on: e.target.value })}
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2"
+              />
+              <input
+                placeholder="Linked Standby Slug (optional, e.g. standby)"
+                value={form.standby_service_id}
+                onChange={(e) => setForm({ ...form, standby_service_id: e.target.value })}
                 className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2"
               />
               <button

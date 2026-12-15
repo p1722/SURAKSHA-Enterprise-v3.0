@@ -125,6 +125,10 @@ class Service(Base):
     availability_pct: Mapped[float] = mapped_column(Float, default=100.0, nullable=False)
     replication_lag_sec: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     backup_age_hours: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    standby_service_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    fencing_epoch: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    fencing_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    simulated_provider_healthy: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     metadata_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -249,9 +253,14 @@ class RecoveryRun(Base):
     status: Mapped[str] = mapped_column(String(48), nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     fencing_token: Mapped[str] = mapped_column(String(64), nullable=False)
+    requested_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    requested_by_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     approved_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    approved_by_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     checks_json: Mapped[str] = mapped_column(Text, nullable=False)
     steps_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    pre_recovery_state_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    rolled_back_from_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     verification_status: Mapped[str] = mapped_column(String(32), default="unverified", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -372,3 +381,14 @@ class IntelligenceCalibration(Base):
     last_benchmark_f1: Mapped[float | None] = mapped_column(Float, nullable=True)
     last_benchmark_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ConsumedToken(Base):
+    """Single-use JTI store for MFA challenges, SSE tickets, and OIDC state anti-replay."""
+
+    __tablename__ = "consumed_tokens"
+
+    jti: Mapped[str] = mapped_column(String(64), primary_key=True)
+    token_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

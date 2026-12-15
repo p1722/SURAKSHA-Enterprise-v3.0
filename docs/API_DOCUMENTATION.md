@@ -24,10 +24,10 @@ Interactive OpenAPI documentation is available at `/docs` (Swagger UI) and `/red
 | Monitoring | `GET/POST /monitoring/checks`, `POST /monitoring/checks/{id}/run`, `POST /monitoring/run-due`, `GET /monitoring/scheduler/status`, `POST /.../suppress`, `GET /metrics/{service_id}` | Active probes, background scheduler & telemetry |
 | Risk | `GET /risk`, `POST /risk/snapshot`, `GET /risk/snapshots` | Explainable risk scores & history |
 | Incidents | `GET/POST /incidents`, `GET/PATCH /incidents/{id}` | SEV-1..4 lifecycle, RCA, timeline |
-| Recovery | `GET /policies`, `PATCH /policies/{id}`, `POST /recovery`, `GET /recovery-runs` | Assessment, fenced failover, rollback |
+| Recovery | `GET /policies`, `PATCH /policies/{id}`, `POST /recovery`, `POST /recovery/requests`, `POST /recovery/runs/{id}/approve`, `POST /recovery/runs/{id}/execute`, `POST /recovery/runs/{id}/rollback`, `GET /recovery-runs` | Readiness assessment, 2-person approval, fenced execution & snapshot rollback |
 | Chaos | `GET/POST /chaos/experiments`, `POST /chaos/experiments/{id}/terminate` | Safe local chaos scenarios |
 | Integrity | `GET/POST /integrity/backups`, `POST /integrity/backups/{id}/restore-drill`, `GET/POST /integrity/ledger`, `GET /integrity/reconcile` | Backups, drills, ledger reconciliation |
 | AI | `GET /intelligence/insights`, `GET/PUT /intelligence/calibration`, `POST /intelligence/benchmark` | IsolationForest anomalies, hyperparameter tuning & F1 benchmark |
 | Analytics | `GET /analytics/summary`, `GET /analytics/export/incidents.csv`, `GET /analytics/export/report.pdf` | SRE metrics & CSV/PDF reports |
 | Alerts | `GET/POST/DELETE /notifications/channels`, `GET /notifications/deliveries` | Notification channels & delivery logs |
-| Audit & SSE | `GET /audit`, `GET /stream/events`, `POST /reset` | Audit trail, live SSE, baseline reset |
+| Audit & SSE | `GET /audit`, `POST /stream/ticket`, `GET /stream/events`, `POST /reset` | Audit trail, single-use SSE tickets & baseline reset |

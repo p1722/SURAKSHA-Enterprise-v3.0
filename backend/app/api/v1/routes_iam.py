@@ -127,7 +127,7 @@ def sso_authorize(
 
 @router.post("/auth/sso/callback")
 def sso_callback(req: SsoCallbackRequest, db: Session = Depends(get_db)):
-    return complete_oidc_callback(db, organization_slug=req.organization_slug, id_token=req.id_token)
+    return complete_oidc_callback(db, organization_slug=req.organization_slug, id_token=req.id_token, state=req.state)
 
 
 @router.post("/auth/refresh")

@@ -37,7 +37,7 @@ services:
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set strong 32+ char JWT_SECRET_KEY}
       SURAKSHA_ALLOWED_ORIGINS: ${SURAKSHA_ALLOWED_ORIGINS:-https://localhost}
-    command: ["sh", "-c", "alembic upgrade head && uvicorn backend.main:app --host 0.0.0.0 --port 8000 --workers 2"]
+    command: ["sh", "-c", "alembic upgrade head && uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --workers 2"]
     restart: always
 
   caddy:

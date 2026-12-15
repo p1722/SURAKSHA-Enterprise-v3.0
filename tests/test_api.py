@@ -33,14 +33,15 @@ def test_legacy_demo_flow_with_registered_org(isolated_client):
     sim = isolated_client.post(
         "/api/v1/simulations/failure",
         headers=headers,
-        json={"service_id": "api", "failure_type": "unavailable"},
+        json={"service_id": "db", "failure_type": "unavailable"},
     )
     assert sim.status_code == 200
 
     assess = isolated_client.post(
         "/api/v1/recovery",
         headers=headers,
-        json={"service_id": "api", "mode": "assess"},
+        json={"service_id": "db", "mode": "assess"},
     )
     assert assess.status_code == 200
     assert assess.json()["status"] == "assessment_only"
+    assert assess.json()["safe_for_local_simulation"] is True

@@ -153,79 +153,130 @@ def test_monitoring_probes_and_prometheus_metrics(isolated_client):
     assert db_run.status_code == 200
     assert db_run.json()["status"] == "healthy"
 
-    prom = isolated_client.get("/api/v1/metrics")
+    prom = isolated_client.get("/api/v1/metrics", headers=headers)
     assert prom.status_code == 200
     assert "suraksha_services_by_status" in prom.text
+    assert isolated_client.get("/api/v1/metrics").status_code == 401
 
 
 def test_recovery_safety_gating_fencing_and_rollback(isolated_client):
     reg = _register(isolated_client, "Rec Org", "rec@example.com")
-    headers = {"Authorization": f"Bearer {reg['access_token']}"}
+    headers_req = {"Authorization": f"Bearer {reg['access_token']}"}
 
-    # Cannot execute recovery on a healthy service
-    healthy_exec = isolated_client.post(
-        "/api/v1/recovery",
-        headers=headers,
-        json={"service_id": "api", "mode": "failover", "approval": True},
+    # Create a second operator for separation-of-duties approval
+    isolated_client.post(
+        "/api/v1/iam/users",
+        headers=headers_req,
+        json={"email": "approver@rec.com", "full_name": "Approver Two", "password": "Approver!Pass123", "role": "org_admin"},
     )
-    assert healthy_exec.status_code == 409
+    login2 = isolated_client.post("/api/v1/auth/login", json={"email": "approver@rec.com", "password": "Approver!Pass123"}).json()
+    headers_app = {"Authorization": f"Bearer {login2['access_token']}"}
 
-    # Inject outage
+    # 1. Wrong/unlinked standby & missing backup check: 'api' has NO linked standby (only 'db' has 'standby')
+    isolated_client.post("/api/v1/simulations/failure", headers=headers_req, json={"service_id": "api", "failure_type": "unavailable"})
+    api_req = isolated_client.post("/api/v1/recovery/requests", headers=headers_req, json={"service_id": "api", "mode": "failover"})
+    assert api_req.status_code == 409
+    assert "standby" in api_req.json()["detail"].lower()
+
+    # Even if we link a standby to 'api', missing verified backup for 'api' still blocks execution (no weak OR fallback!)
+    isolated_client.patch("/api/v1/services/api", headers=headers_req, json={"standby_service_id": "standby"})
+    api_no_bk = isolated_client.post("/api/v1/recovery/requests", headers=headers_req, json={"service_id": "api", "mode": "failover"})
+    assert api_no_bk.status_code == 409
+    assert "backup" in api_no_bk.json()["detail"].lower()
+
+    # 2. Inject failure on 'db' (which has linked 'standby' + verified BackupRecord)
     sim = isolated_client.post(
         "/api/v1/simulations/failure",
-        headers=headers,
-        json={"service_id": "api", "failure_type": "unavailable"},
+        headers=headers_req,
+        json={"service_id": "db", "failure_type": "unavailable"},
     ).json()
     inc_id = sim["incident_id"]
 
-    # Unified readiness score consistency between /overview and /readiness
-    ov_score = isolated_client.get("/api/v1/overview", headers=headers).json()["readiness_score"]
-    rd_score = isolated_client.get("/api/v1/readiness", headers=headers).json()["score"]
+    # Unified readiness score consistency
+    ov_score = isolated_client.get("/api/v1/overview", headers=headers_req).json()["readiness_score"]
+    rd_score = isolated_client.get("/api/v1/readiness", headers=headers_req).json()["score"]
     assert ov_score == rd_score
 
-    # Approval=False must be rejected
-    no_app = isolated_client.post(
+    # Self-approval in single-step legacy call is forbidden (403)
+    self_app = isolated_client.post(
         "/api/v1/recovery",
-        headers=headers,
-        json={"service_id": "api", "mode": "failover", "approval": False},
+        headers=headers_req,
+        json={"service_id": "db", "mode": "failover", "approval": True},
     )
-    assert no_app.status_code == 400
+    assert self_app.status_code == 403
 
-    # Approved idempotent execution
-    exec_ok = isolated_client.post(
-        "/api/v1/recovery",
-        headers=headers,
-        json={
-            "service_id": "api",
-            "mode": "failover",
-            "approval": True,
-            "incident_id": inc_id,
-            "idempotency_key": "idem-failover-1",
-        },
+    # Request Run 1 (acquires fencing token 1)
+    r1 = isolated_client.post(
+        "/api/v1/recovery/requests",
+        headers=headers_req,
+        json={"service_id": "db", "mode": "failover", "incident_id": inc_id, "idempotency_key": "idem-db-1"},
     )
-    assert exec_ok.status_code == 200
-    body = exec_ok.json()
-    assert body["verification_status"] == "verified"
-    assert body["fencing_token"].startswith("fence-")
+    assert r1.status_code == 201
+    run1_id = r1.json()["run_id"]
+    assert r1.json()["status"] == "pending_approval"
+    assert r1.json()["fencing_token"].startswith("fence-1-")
 
-    # Idempotent replay returns same run_id
-    replay = isolated_client.post(
-        "/api/v1/recovery",
-        headers=headers,
-        json={
-            "service_id": "api",
-            "mode": "failover",
-            "approval": True,
-            "idempotency_key": "idem-failover-1",
-        },
+    # Requester CANNOT approve their own request (403)
+    assert isolated_client.post(f"/api/v1/recovery/runs/{run1_id}/approve", headers=headers_req).status_code == 403
+
+    # Separate operator approves Run 1
+    app1 = isolated_client.post(f"/api/v1/recovery/runs/{run1_id}/approve", headers=headers_app)
+    assert app1.status_code == 200
+    assert app1.json()["status"] == "approved"
+
+    # Supersede Run 1 by requesting Run 2 (bumps service fencing token to fence-2-...)
+    r2 = isolated_client.post(
+        "/api/v1/recovery/requests",
+        headers=headers_req,
+        json={"service_id": "db", "mode": "failover", "incident_id": inc_id, "idempotency_key": "idem-db-2"},
     )
-    assert replay.status_code == 200
-    assert replay.json()["run_id"] == body["run_id"]
-    assert replay.json()["idempotent_replay"] is True
+    assert r2.status_code == 201
+    run2_id = r2.json()["run_id"]
+    assert r2.json()["fencing_token"].startswith("fence-2-")
 
-    # Linked incident was automatically resolved
-    inc_detail = isolated_client.get(f"/api/v1/incidents/{inc_id}", headers=headers).json()
-    assert inc_detail["status"] == "resolved"
+    # Stale fencing token check: executing Run 1 MUST abort with 409!
+    stale_exec = isolated_client.post(f"/api/v1/recovery/runs/{run1_id}/execute", headers=headers_req)
+    assert stale_exec.status_code == 409
+    assert "stale token" in stale_exec.json()["detail"].lower()
+
+    # Separate operator approves Run 2 and executes it
+    assert isolated_client.post(f"/api/v1/recovery/runs/{run2_id}/approve", headers=headers_app).status_code == 200
+    exec2 = isolated_client.post(f"/api/v1/recovery/runs/{run2_id}/execute", headers=headers_req)
+    assert exec2.status_code == 200
+    assert exec2.json()["verification_status"] == "verified_simulated"
+    assert exec2.json()["pre_recovery_state"]["status"] == "down"
+    assert exec2.json()["pre_recovery_state"]["latency_ms"] is None
+
+    # Linked incident was resolved upon verified recovery
+    assert isolated_client.get(f"/api/v1/incidents/{inc_id}", headers=headers_req).json()["status"] == "resolved"
+
+    # Snapshot rollback restores exact pre-recovery state ('down', latency_ms=None, NOT hardcoded 'degraded') and reopens incident
+    rb = isolated_client.post(f"/api/v1/recovery/runs/{run2_id}/rollback", headers=headers_req)
+    assert rb.status_code == 200
+    assert rb.json()["status"] == "rolled_back"
+    db_svc = next(s for s in isolated_client.get("/api/v1/services", headers=headers_req).json() if s["slug"] == "db")
+    assert db_svc["status"] == "down"
+    assert db_svc["latency_ms"] is None
+    assert isolated_client.get(f"/api/v1/incidents/{inc_id}", headers=headers_req).json()["status"] == "open"
+
+    # 3. Real post-recovery verification failure test (unreachable live MonitorCheck keeps service down & incident open!)
+    bad_chk = isolated_client.post(
+        "/api/v1/monitoring/checks",
+        headers=headers_req,
+        json={"service_id": "db", "check_type": "tcp", "target": "127.0.0.1:59998"},
+    ).json()
+    assert bad_chk["id"]
+    r3 = isolated_client.post(
+        "/api/v1/recovery/requests",
+        headers=headers_req,
+        json={"service_id": "db", "mode": "failover", "incident_id": inc_id},
+    ).json()
+    assert isolated_client.post(f"/api/v1/recovery/runs/{r3['run_id']}/approve", headers=headers_app).status_code == 200
+    exec3 = isolated_client.post(f"/api/v1/recovery/runs/{r3['run_id']}/execute", headers=headers_req)
+    assert exec3.status_code == 200
+    assert exec3.json()["status"] == "failed_verification"
+    assert exec3.json()["verification_status"] == "verification_failed"
+    assert isolated_client.get(f"/api/v1/incidents/{inc_id}", headers=headers_req).json()["status"] == "open"
 
 
 def test_chaos_guardrails_integrity_ai_and_exports(isolated_client):
@@ -333,14 +384,22 @@ def test_cross_tenant_idor_rollback_and_notifications(isolated_client):
     assert len(deliveries) >= 1
     assert deliveries[0]["status"] == "skipped_unconfigured"
 
-    # Recovery rollback transitions service back to degraded
+    # Rollback without any prior execution snapshot must fail cleanly (409) instead of hardcoding degraded
     rb = isolated_client.post(
         "/api/v1/recovery",
         headers=ha,
-        json={"service_id": "api", "mode": "rollback", "approval": True, "incident_id": inc_id},
+        json={"service_id": "api", "mode": "rollback"},
     )
-    assert rb.status_code == 200
-    assert rb.json()["status"] == "rolled_back"
+    assert rb.status_code == 409
+
+    # SSE single-use ticket security: URL ?token= rejected, /stream/ticket works once and blocks replay
+    assert isolated_client.get(f"/api/v1/stream/events?token={org_a['access_token']}").status_code == 401
+    t_res = isolated_client.post("/api/v1/stream/ticket", headers=ha)
+    assert t_res.status_code == 200
+    ticket = t_res.json()["ticket"]
+    with isolated_client.stream("GET", f"/api/v1/stream/events?ticket={ticket}") as stream_resp:
+        assert stream_resp.status_code == 200
+    assert isolated_client.get(f"/api/v1/stream/events?ticket={ticket}").status_code == 401
 
 
 def test_direct_onboarding_scheduler_webhook_and_aws_sync(isolated_client, monkeypatch):
@@ -574,3 +633,93 @@ def test_totp_mfa_oidc_sso_deep_azure_and_ai_benchmark(isolated_client, monkeypa
         with TestClient(create_app()):
             pass
     get_settings.cache_clear()
+
+
+def test_oidc_state_replay_email_verified_and_mfa_lockout(isolated_client, monkeypatch):
+    """Audit fixes: OIDC state replay/email_verified enforcement, MFA setup guard, and notification retry."""
+    from backend.app.core.totp import compute_totp
+    import jwt as pyjwt
+
+    reg = _register(isolated_client, "Audit Fix Org", "audit@example.com")
+    headers = {"Authorization": f"Bearer {reg['access_token']}"}
+    org_slug = reg["organization"]["slug"]
+
+    # MFA setup blocked while MFA is already enabled
+    secret = isolated_client.post("/api/v1/auth/mfa/setup", headers=headers).json()["secret"]
+    assert isolated_client.post("/api/v1/auth/mfa/enable", headers=headers, json={"code": compute_totp(secret)}).status_code == 200
+    assert isolated_client.post("/api/v1/auth/mfa/setup", headers=headers).status_code == 400
+
+    # MFA challenge token cannot be replayed
+    step1 = isolated_client.post("/api/v1/auth/login", json={"email": "audit@example.com", "password": "Sup3rSecure!Pass"}).json()
+    chal = step1["mfa_challenge_token"]
+    assert isolated_client.post("/api/v1/auth/mfa/verify", json={"mfa_challenge_token": chal, "code": compute_totp(secret)}).status_code == 200
+    assert isolated_client.post("/api/v1/auth/mfa/verify", json={"mfa_challenge_token": chal, "code": compute_totp(secret)}).status_code == 401
+
+    # OIDC callback rejects unverified email & state replay
+    isolated_client.put(
+        "/api/v1/auth/sso/config",
+        headers=headers,
+        json={"provider_name": "oidc", "issuer_url": "https://idp.example.com", "client_id": "cid-1", "enabled": True},
+    )
+    auth_info = isolated_client.get(f"/api/v1/auth/sso/authorize?org_slug={org_slug}&redirect_uri=https://app.local/cb").json()
+    state_payload = pyjwt.decode(auth_info["state"], options={"verify_signature": False})
+
+    class FakeJwkClient:
+        def __init__(self, _uri):
+            pass
+
+        def get_signing_key_from_jwt(self, _tok):
+            return type("K", (), {"key": "k"})()
+
+    with monkeypatch.context() as mp:
+        mp.setattr("jwt.PyJWKClient", FakeJwkClient)
+        mp.setattr(
+            "jwt.decode",
+            lambda tok, *_a, **_kw: (
+                state_payload
+                if tok == auth_info["state"]
+                else {"email": "sso@example.com", "email_verified": False, "nonce": state_payload["nonce"]}
+            ),
+        )
+        unverified = isolated_client.post(
+            "/api/v1/auth/sso/callback",
+            json={"organization_slug": org_slug, "id_token": "fake.jwt.token.string.here", "state": auth_info["state"]},
+        )
+        assert unverified.status_code == 403
+
+        # Verified email succeeds once, then state replay fails with 401
+        mp.setattr(
+            "jwt.decode",
+            lambda tok, *_a, **_kw: (
+                state_payload
+                if tok == auth_info["state"]
+                else {"email": "sso@example.com", "email_verified": True, "nonce": state_payload["nonce"]}
+            ),
+        )
+        ok_sso = isolated_client.post(
+            "/api/v1/auth/sso/callback",
+            json={"organization_slug": org_slug, "id_token": "fake.jwt.token.string.here", "state": auth_info["state"]},
+        )
+        assert ok_sso.status_code == 200
+        replay_sso = isolated_client.post(
+            "/api/v1/auth/sso/callback",
+            json={"organization_slug": org_slug, "id_token": "fake.jwt.token.string.here", "state": auth_info["state"]},
+        )
+        assert replay_sso.status_code == 401
+
+    # Notification HTTP retry check: first call 500 -> second call 200 -> attempts == 2, delivered
+    calls = {"n": 0}
+    def fake_send(_ctype, _target, _payload):
+        calls["n"] += 1
+        return (False, "HTTP 500") if calls["n"] == 1 else (True, "HTTP 200")
+
+    monkeypatch.setattr("backend.app.services.notifications._send_http_notification", fake_send)
+    isolated_client.post(
+        "/api/v1/notifications/channels",
+        headers=headers,
+        json={"channel_type": "webhook", "name": "Ops Hook", "target": "https://hooks.example.com/1", "min_severity": "SEV-2"},
+    )
+    isolated_client.post("/api/v1/incidents", headers=headers, json={"title": "Retry Check", "severity": "SEV-1"})
+    dels = isolated_client.get("/api/v1/notifications/deliveries", headers=headers).json()
+    assert dels[0]["status"] == "delivered"
+    assert dels[0]["attempts"] == 2
